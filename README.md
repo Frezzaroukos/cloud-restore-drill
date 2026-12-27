@@ -1,5 +1,7 @@
 # cloud-restore-drill
 
+[![ci](https://github.com/Frezzaroukos/cloud-restore-drill/actions/workflows/ci.yml/badge.svg)](https://github.com/Frezzaroukos/cloud-restore-drill/actions/workflows/ci.yml)
+
 A backup nobody has restored is a guess. This project restores the latest
 [restic](https://restic.net) backup from S3 every day, checks the data, and raises an
 alarm in two cases: the check failed, or no good result arrived.
@@ -105,8 +107,9 @@ As of 2026-12-27:
 - **It has not been applied to a real AWS account yet.** The infrastructure tests use a
   mocked provider. They check what the policies and the alarm say, not how AWS behaves.
 - The Python tests, the infrastructure tests and both demo cases pass on my machine.
-- The GitHub workflows have not run yet. This includes the Kubernetes test, which starts
-  a cluster with kind.
+- The `ci` workflow passes on GitHub. It includes a good and a damaged restore from S3, and
+  the Kubernetes job in a kind cluster.
+- The `backup` and `drill` workflows have not run: they wait for an AWS account.
 
 ## Limits
 
