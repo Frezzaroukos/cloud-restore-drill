@@ -1,0 +1,99 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  python:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      UV_PYTHON: "3.14" # the same as in the Dockerfile
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.14.0"
+      # The tests then use the restic version that the image ships.
+      - name: Copy restic out of the image
+        run: |
+          make image
+          container=$(docker create restore-drill:dev)
+          sudo docker cp "$container:/usr/local/bin/restic" /usr/local/bin/restic
+          docker rm "$container"
+      - run: make test
+
+  infra:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
+        with:
+          tofu_version: 1.13.11
+          tofu_wrapper: false
+      # The AWS provider is mocked in these tests, so no credentials are needed.
+      - run: make test-infra
+      - name: Look for insecure settings in infra/, k8s/ and the Dockerfile
+        run: >
+          docker run --rm --volume "$PWD:/src:ro"
+          aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
+          config --severity MEDIUM,HIGH,CRITICAL --exit-code 1 /src
+
+  drill:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: shellcheck demo/*.sh
+      - run: make demo
+      # Succeeds only if the drill rejects the backup.
+      - run: make demo-damaged
+
+  kubernetes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      COMPOSE_FILE: demo/compose.yaml
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: make image
+      - name: Back up fake data to a local S3 server
+        run: |
+          docker compose run --rm backup good
+          docker compose up --detach --wait s3-readonly
+      # kind and kubectl are part of the runner image.
+      - name: Create a cluster on the same network as the S3 server
+        run: |
+          kind create cluster --wait 60s --image kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
+          kind load docker-image restore-drill:dev
+          docker network connect kind "$(docker compose ps --quiet s3-readonly)"
+      - name: Run the CronJob once
+        run: |
+          s3_ip=$(docker inspect --format '{{ .NetworkSettings.Networks.kind.IPAddress }}' "$(docker compose ps --quiet s3-readonly)")
+          kubectl create secret generic restore-drill \
+            --from-literal=RESTIC_REPOSITORY="s3:http://$s3_ip:7070/backups" \
+            --from-literal=RESTIC_PASSWORD=demo \
+            --from-literal=AWS_ACCESS_KEY_ID=demo \
+            --from-literal=AWS_SECRET_ACCESS_KEY=demo-secret
+          kubectl apply --filename k8s/cronjob.yaml
+          kubectl create job drill --from=cronjob/restore-drill
+          kubectl wait --for=condition=complete job/drill --timeout=120s
+      - name: Show the report
+        if: always()
+        run: |
+          kubectl describe pods --selector=job-name=drill
+          kubectl logs job/drill

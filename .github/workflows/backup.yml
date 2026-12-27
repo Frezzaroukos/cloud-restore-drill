@@ -1,0 +1,45 @@
+name: backup # infra/iam.tf trusts this name
+
+# Gives the drill a fresh backup of fake data. In a real system the backup runs next to
+# the data; only the drill belongs here.
+on:
+  schedule:
+    - cron: "17 2 * * *"
+  workflow_dispatch:
+    inputs:
+      init:
+        description: Create the restic repository first. Only for the very first run.
+        type: boolean
+        default: false
+
+permissions: {}
+
+jobs:
+  backup:
+    # Skipped until this repository variable exists.
+    if: vars.BACKUP_ROLE_ARN != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: make image
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ vars.BACKUP_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - name: Back up fake data
+        env:
+          INIT: ${{ inputs.init }}
+          RESTIC_REPOSITORY: s3:s3.${{ vars.AWS_REGION }}.amazonaws.com/${{ vars.BACKUP_BUCKET }}
+          RESTIC_PASSWORD: ${{ secrets.RESTIC_PASSWORD }}
+        run: >
+          docker run --rm
+          --env INIT --env RESTIC_REPOSITORY --env RESTIC_PASSWORD
+          --env AWS_ACCESS_KEY_ID --env AWS_SECRET_ACCESS_KEY --env AWS_SESSION_TOKEN
+          --volume "$PWD/demo/backup.sh:/backup.sh:ro" --entrypoint sh
+          restore-drill:dev /backup.sh good

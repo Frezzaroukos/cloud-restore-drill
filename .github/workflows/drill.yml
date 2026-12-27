@@ -1,0 +1,49 @@
+name: drill # infra/iam.tf trusts this name
+
+on:
+  schedule:
+    # Once a day. The alarm looks back 30 hours (alarm_window_hours in infra/), so a
+    # late start does not fire it, but a day without a good drill does.
+    - cron: "23 5 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  drill:
+    # Skipped until this repository variable exists. Do not add "environment:" here: it
+    # changes the identity that GitHub sends to AWS, and the role would refuse it.
+    if: vars.DRILL_ROLE_ARN != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write # lets the job ask GitHub for the token that AWS checks
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: make image
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ vars.DRILL_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - name: Restore the latest snapshot and check it
+        id: drill
+        env:
+          RESTIC_REPOSITORY: s3:s3.${{ vars.AWS_REGION }}.amazonaws.com/${{ vars.BACKUP_BUCKET }}
+          RESTIC_PASSWORD: ${{ secrets.RESTIC_PASSWORD }}
+        run: >
+          docker run --rm
+          --env RESTIC_REPOSITORY --env RESTIC_PASSWORD
+          --env AWS_ACCESS_KEY_ID --env AWS_SECRET_ACCESS_KEY --env AWS_SESSION_TOKEN
+          restore-drill:dev run --max-age-hours 26
+      # Runs after a failure too. If even this step cannot run, the alarm fires because
+      # no result arrived.
+      - name: Publish the result
+        if: always()
+        env:
+          SUCCESS: ${{ steps.drill.outcome == 'success' && 1 || 0 }}
+        run: >
+          aws cloudwatch put-metric-data
+          --namespace RestoreDrill --metric-name Success --value "$SUCCESS"

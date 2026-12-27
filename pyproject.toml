@@ -1,0 +1,24 @@
+[project]
+name = "restore-drill"
+version = "0.1.0"
+description = "Restores the latest restic snapshot and checks that the data is usable."
+license = "MIT"
+requires-python = ">=3.12"
+dependencies = []
+
+[dependency-groups]
+dev = ["pytest>=9.2", "ruff>=0.17.7"]
+
+# Run from the repository root with "python -m restore_drill"; nothing is built or installed.
+[tool.uv]
+package = false
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]

@@ -1,0 +1,59 @@
+# A local S3 server and two one-shot containers. The passwords protect nothing: no port
+# is published, and the server holds only fake data.
+name: restore-drill-demo
+
+x-s3: &s3
+  image: versity/versitygw:v1.12.0@sha256:6c597c8e9f7aa4ea25ebc1c414349949d1b385a08eac84705e1ec2a876bb8158
+  environment:
+    ROOT_ACCESS_KEY: demo
+    ROOT_SECRET_KEY: demo-secret
+  volumes: [data:/data]
+  healthcheck:
+    test: [CMD, wget, -q, -O, /dev/null, "http://127.0.0.1:7070/health"]
+    interval: 1s
+
+x-client: &client
+  image: restore-drill:dev
+  pull_policy: never
+  # The same limits as in k8s/cronjob.yaml.
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+
+x-credentials: &credentials
+  RESTIC_PASSWORD: demo
+  AWS_ACCESS_KEY_ID: demo
+  AWS_SECRET_ACCESS_KEY: demo-secret
+
+services:
+  s3:
+    <<: *s3
+    command: [--health, /health, posix, /data]
+
+  # The same data, but this server refuses every write. It stands in for the drill's
+  # AWS role, which can only list and read.
+  s3-readonly:
+    <<: *s3
+    command: [--health, /health, --readonly, posix, /data]
+
+  backup:
+    <<: *client
+    entrypoint: [sh, /demo/backup.sh]
+    volumes: [./backup.sh:/demo/backup.sh:ro]
+    environment:
+      <<: *credentials
+      INIT: "true"
+      RESTIC_REPOSITORY: s3:http://s3:7070/backups
+    depends_on:
+      s3: { condition: service_healthy }
+
+  drill:
+    <<: *client
+    environment:
+      <<: *credentials
+      RESTIC_REPOSITORY: s3:http://s3-readonly:7070/backups
+    depends_on:
+      s3-readonly: { condition: service_healthy }
+
+volumes:
+  data:

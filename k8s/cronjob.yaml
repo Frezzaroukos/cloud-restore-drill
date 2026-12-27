@@ -1,0 +1,51 @@
+# The same drill inside a cluster. A failed drill shows as a failed Job. This version
+# does not publish the CloudWatch metric; .github/workflows/drill.yml does.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: restore-drill
+spec:
+  schedule: "23 5 * * *"
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      # No retry: a second try could hide a problem that comes and goes.
+      backoffLimit: 0
+      activeDeadlineSeconds: 1800
+      template:
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          securityContext:
+            runAsNonRoot: true
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: drill
+              # Built by "make image". For a real cluster, push it to a registry and
+              # use that name here.
+              image: restore-drill:dev
+              args: [run, --max-age-hours, "26"]
+              envFrom:
+                - secretRef:
+                    name: restore-drill
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: [ALL]
+              resources:
+                requests:
+                  cpu: 100m
+                  memory: 128Mi
+                limits:
+                  memory: 512Mi
+              volumeMounts:
+                - name: restored-data
+                  mountPath: /tmp
+          volumes:
+            # Must be larger than the restored data. Deleted together with the pod.
+            - name: restored-data
+              emptyDir:
+                sizeLimit: 1Gi
